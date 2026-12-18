@@ -71,24 +71,23 @@
   };
 
   // Turn a passé composé entry into the same shape as a présent entry: 6 answer strings + display forms.
+  // A card is a verb plus a list of fields to fill: { label, kind: 'text' | 'choice', ans, shown, opts, miss }.
   function pcCard(v) {
-    var pp = v[2], aux = AUX[v[3]], agree = v[3] !== 'avoir';
-    var plM = /s$/.test(pp) ? pp : pp + 's', plF = pp + 'es', sgF = pp + 'e';
-    var forms = aux.map(function (a, k) {
-      if (!agree) return a + ' ' + pp;
-      var alts = k < 3 ? [pp, sgF] : k === 4 ? [pp, sgF, plM, plF] : [plM, plF];
-      return alts.map(function (x) { return a + ' ' + x; }).join('|');
-    });
-    var shown = aux.map(function (a, k) {
-      if (!agree) return a + ' ' + pp;
-      if (k < 3) return a + ' ' + pp + '(e)';
-      if (k === 4) return a + ' ' + pp + '(e)(s)';
-      return a + ' ' + (plM === pp ? pp + '(es)' : pp + '(e)s');
-    });
-    return { inf: v[0], en: v[1], forms: forms, shown: shown, group: v[4], aux: v[3] };
+    var pp = v[2], aux = v[3] === 'avoir' ? 'avoir' : 'être';
+    var plM = /s$/.test(pp) ? pp : pp + 's';
+    var ppAns = aux === 'être' ? [pp, pp + 'e', plM, pp + 'es'].join('|') : pp;
+    return { inf: v[0], en: v[1] + (v[3] === 'pron' ? ' · verbe pronominal' : ''), group: v[4], fields: [
+      { label: 'Auxiliaire', kind: 'choice', opts: ['avoir', 'être'], ans: aux, shown: aux, miss: aux },
+      { label: 'Participe passé', kind: 'text', ans: ppAns, shown: pp, miss: pp }
+    ] };
   }
   function presentCard(v) {
-    return { inf: v[0], en: v[1], forms: v[2], shown: v[2].map(function (f) { return f.split('|')[0]; }), group: v[3] };
+    var c = { inf: v[0], en: v[1], group: v[3] };
+    c.fields = v[2].map(function (f, k) {
+      var shown = f.split('|')[0], lab = label({ inf: v[0], forms: v[2] }, k);
+      return { label: lab, kind: 'text', ans: f, shown: shown, miss: lab.replace(/ \/ elles?$/, '') + (lab === "j'" ? '' : ' ') + shown };
+    });
+    return c;
   }
   function label(card, k, tense) {
     if (k !== 0) return PERSONS[k];
@@ -137,7 +136,7 @@
         box.appendChild(gl); box.appendChild(cl); box.appendChild(go);
         root.appendChild(box);
         root.appendChild(el('p', 'small', cfg.help));
-        root.appendChild(K.renderHistory(U, histKey, { labelHead: 'Verbes', cardsLabel: 'verbes conjugués', missUnit: 'verbe', onClear: setup }));
+        root.appendChild(K.renderHistory(U, histKey, { labelHead: 'Verbes', cardsLabel: 'verbes joués', missUnit: 'verbe', onClear: setup }));
         go.onclick = function () {
           prefs = { group: sel.value, count: cnt.value };
           U.store.games = U.store.games || {}; U.store.games[prefKey] = prefs; U.save();
@@ -180,59 +179,91 @@
           word.textContent = c.inf;
           hint.textContent = c.en + (cfg.auxHint && c.aux ? ' · auxiliaire : ' + (c.aux === 'avoir' ? 'avoir' : 'être') : '');
           grid.innerHTML = ''; inputs = []; fixes = [];
-          c.forms.forEach(function (f, k) {
-            var row = el('div', 'cj-row');
-            var lab = el('label', 'cj-p', label(c, k)); lab.htmlFor = cfg.id + '-f' + k;
-            var inp = el('input', 'g'); inp.type = 'text'; inp.id = cfg.id + '-f' + k;
-            inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('autocapitalize', 'off');
+          var texts = [];
+          c.fields.forEach(function (f, k) {
+            var row = el('div', 'cj-row'), fid = cfg.id + '-f' + k;
+            var lab = el('label', 'cj-p', f.label); lab.htmlFor = fid;
+            var ctl;
+            if (f.kind === 'choice') {
+              ctl = el('div', 'cj-choice'); ctl.id = fid; ctl.setAttribute('role', 'radiogroup');
+              ctl.value = '';
+              f.opts.forEach(function (o) {
+                var b = el('button', 'cj-opt', o); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false');
+                b.onclick = function () {
+                  if (state !== 'ask') return;
+                  ctl.value = o;
+                  ctl.querySelectorAll('.cj-opt').forEach(function (x) { x.setAttribute('aria-checked', x === b ? 'true' : 'false'); });
+                  var nextText = texts.filter(function (t) { return t.k > k; })[0];
+                  if (nextText) nextText.inp.focus();
+                };
+                ctl.appendChild(b);
+              });
+            } else {
+              ctl = el('input', 'g'); ctl.type = 'text'; ctl.id = fid;
+              ctl.autocomplete = 'off'; ctl.spellcheck = false; ctl.setAttribute('autocapitalize', 'off');
+              ctl.addEventListener('keydown', function (e) {
+                if (e.key !== 'Enter') return;
+                e.preventDefault(); e.stopPropagation();
+                if (state !== 'ask') { nxt.onclick(); return; }
+                var nextText = texts.filter(function (t) { return t.k > k; })[0];
+                if (nextText) nextText.inp.focus(); else chk.onclick();
+              });
+              texts.push({ k: k, inp: ctl });
+            }
             var fix = el('span', 'fix'); fix.hidden = true;
-            inp.addEventListener('keydown', function (e) {
-              if (e.key !== 'Enter') return;
-              e.preventDefault(); e.stopPropagation();
-              if (state !== 'ask') { nxt.onclick(); return; }
-              if (k < 5) inputs[k + 1].focus(); else chk.onclick();
-            });
-            row.appendChild(lab); row.appendChild(inp); row.appendChild(fix);
-            grid.appendChild(row); inputs.push(inp); fixes.push(fix);
+            row.appendChild(lab); row.appendChild(ctl); row.appendChild(fix);
+            grid.appendChild(row); inputs.push(ctl); fixes.push(fix);
           });
           res.className = 'g-res'; res.textContent = '';
           chk.hidden = false; sol.hidden = false; nxt.hidden = true;
-          inputs[0].focus();
+          (c.fields[0].kind === 'choice' ? inputs[0].querySelector('.cj-opt') : inputs[0]).focus();
         }
         function finish(ok, wrong) {
-          answered++; formsOk += ok; formsTotal += 6;
-          if (ok === 6) perfect++;
+          var n = deck[i].fields.length;
+          answered++; formsOk += ok; formsTotal += n;
+          if (ok === n) perfect++;
           if (wrong.length) { missed.push([deck[i].inf, wrong.join(' · ')]); missedCards.push(deck[i]); }
           state = 'done'; chk.hidden = true; sol.hidden = true; nxt.hidden = false;
-          inputs.forEach(function (x) { x.readOnly = true; });
+          inputs.forEach(function (x) { if (x.tagName === 'INPUT') x.readOnly = true; });
           pts.textContent = perfect + ' parfait' + (perfect > 1 ? 's' : '');
           nxt.focus();
         }
+        function markChoice(ctl, f, picked) {
+          ctl.querySelectorAll('.cj-opt').forEach(function (b) {
+            b.classList.remove('ok', 'ko');
+            if (b.textContent === f.ans) b.classList.add('ok');
+            else if (b.textContent === picked) b.classList.add('ko');
+          });
+        }
         chk.onclick = function () {
           if (state !== 'ask') return;
-          var c = deck[i], ok = 0, wrong = [];
-          c.forms.forEach(function (f, k) {
-            var r = gradeForm(U, inputs[k].value, f);
+          var c = deck[i], ok = 0, wrong = [], n = c.fields.length;
+          c.fields.forEach(function (f, k) {
+            if (f.kind === 'choice') {
+              var picked = inputs[k].value;
+              markChoice(inputs[k], f, picked);
+              if (picked === f.ans) { ok++; fixes[k].hidden = true; }
+              else { fixes[k].hidden = false; fixes[k].className = 'fix'; fixes[k].textContent = f.shown; wrong.push(f.miss); }
+              return;
+            }
+            var r = gradeForm(U, inputs[k].value, f.ans);
             inputs[k].className = 'g ' + r;
             if (r === 'ok') { ok++; fixes[k].hidden = true; }
-            else if (r === 'acc') { ok++; fixes[k].hidden = false; fixes[k].className = 'fix acc'; fixes[k].textContent = 'accent → ' + c.shown[k]; }
-            else {
-              fixes[k].hidden = false; fixes[k].className = 'fix';
-              fixes[k].textContent = c.shown[k];
-              wrong.push(label(c, k).replace(/ \/ elles?$/, '') + (label(c, k) === "j'" ? '' : ' ') + c.shown[k]);
-            }
+            else if (r === 'acc') { ok++; fixes[k].hidden = false; fixes[k].className = 'fix acc'; fixes[k].textContent = 'accent → ' + f.shown; }
+            else { fixes[k].hidden = false; fixes[k].className = 'fix'; fixes[k].textContent = f.shown; wrong.push(f.miss); }
           });
-          res.className = 'g-res ' + (ok === 6 ? 'ok' : ok >= 4 ? 'acc' : 'ko');
-          res.textContent = ok === 6 ? 'Parfait !' : ok + ' / 6';
+          res.className = 'g-res ' + (ok === n ? 'ok' : ok >= n * 2 / 3 ? 'acc' : 'ko');
+          res.textContent = ok === n ? 'Parfait !' : ok + ' / ' + n;
           finish(ok, wrong);
         };
         sol.onclick = function () {
           if (state !== 'ask') return;
           var c = deck[i], wrong = [];
-          c.forms.forEach(function (f, k) {
-            inputs[k].value = c.shown[k]; inputs[k].className = 'g';
+          c.fields.forEach(function (f, k) {
+            if (f.kind === 'choice') markChoice(inputs[k], f, null);
+            else { inputs[k].value = f.shown; inputs[k].className = 'g'; }
             fixes[k].hidden = true;
-            wrong.push(label(c, k).replace(/ \/ elles?$/, '') + (label(c, k) === "j'" ? '' : ' ') + c.shown[k]);
+            wrong.push(f.miss);
           });
           res.className = 'g-res sol'; res.textContent = 'Solution';
           finish(0, wrong);
@@ -242,7 +273,7 @@
 
         function end() {
           if (answered) {
-            K.record(U, histKey, { date: new Date().toISOString(), label: groupName(group), score: formsOk, total: formsTotal, unit: 'formes',
+            K.record(U, histKey, { date: new Date().toISOString(), label: groupName(group), score: formsOk, total: formsTotal, unit: cfg.unit,
               cards: answered, stopped: answered < deck.length, missed: missed });
           }
           root.innerHTML = '';
@@ -279,13 +310,13 @@
     title: 'Conjugaison : les verbes irréguliers au présent',
     lead: 'Each card is a verb. Write all six forms in the present. Cards are shuffled every time you play.',
     help: 'You can type the form only (« suis ») or with the subject (« je suis »). Press Enter to go to the next box; Enter on the last box checks the card. For pronominal verbs, include the reflexive pronoun (« me lève »).',
-    data: PRESENT, toCard: presentCard, groups: PRESENT_GROUPS
+    data: PRESENT, toCard: presentCard, groups: PRESENT_GROUPS, unit: 'formes'
   }));
   window.GAMES.push(makeGame({
-    id: 'conjPC', gameId: 'jeu-passe-compose', short: 'Conjugaison : passé composé', tense: 'Passé composé', auxHint: false,
-    title: 'Conjugaison : le passé composé',
-    lead: 'Each card is a verb. Write all six forms in the passé composé: auxiliary + participle. Cards are shuffled every time you play.',
-    help: 'Write the auxiliary and the participle (« ai bu », « suis allé »). With être, both agreements are accepted (allé / allée, allés / allées). For pronominal verbs, include the pronoun (« me suis levé »).',
-    data: PC, toCard: pcCard, groups: PC_GROUPS
+    id: 'conjPC', gameId: 'jeu-passe-compose', short: 'Passé composé : auxiliaire + participe', tense: 'Passé composé', auxHint: false,
+    title: 'Passé composé : auxiliaire et participe',
+    lead: 'Each card is a verb. Choose its auxiliary (avoir or être) and write the past participle. Cards are shuffled every time you play.',
+    help: 'Click avoir or être, then type the participle and press Enter. Write the participle in its basic form (« allé »); the feminine and plural forms are accepted too. Pronominal verbs always take être.',
+    data: PC, toCard: pcCard, groups: PC_GROUPS, unit: 'réponses'
   }));
 })();
